@@ -407,8 +407,9 @@
   // A step from before a reload, or from before the page was last rebuilt this way, comes back from that markup. The
   // root keeps its own top-level elements and only refills them, so anything holding on to them stays connected.
   var inert=doc.implementation.createHTMLDocument('');
+  function eachPicture(node,fn){Array.prototype.forEach.call(node.querySelectorAll('[src^="data:"],image[href^="data:"]'),function(n){var a=n.hasAttribute('src')?'src':'href',v=n.getAttribute(a);fn(hash(v)+'-'+v.length,v,n,a);});}
   function pooled(){var c=cleanCopy(inert.importNode(root,true));
-    c.querySelectorAll('[src^="data:"],image[href^="data:"]').forEach(function(n){var a=n.hasAttribute('src')?'src':'href',v=n.getAttribute(a),k=hash(v)+'-'+v.length;pool[k]=v;n.setAttribute(a,'clay-pool:'+k);});
+    eachPicture(c,function(k,v,n,a){pool[k]=v;n.setAttribute(a,'clay-pool:'+k);});
     return c.innerHTML;}
   function unpooled(h){return h.replace(/clay-pool:([0-9a-z]+-\d+)/g,function(m,k){return pool[k]||m;});}
   function restoreMarkup(s){
@@ -431,7 +432,7 @@
   function forward(){if(!redo.length)return;if(playing)togglePlay(false,true);var s=redo.pop(),now=snapshot();now.label=s.prevLabel;undo.push(now);restore(s);hidePill();select(null);buttons();save();}
 
   // Autosave: the page as you left it comes back after a reload, as long as the page itself hasn't changed underneath.
-  var KEY='clay-studio:'+location.pathname;
+  var KEY='clay-studio:'+location.pathname,onPage={};
   function cleanCopy(node){
     [node].concat(Array.prototype.slice.call(node.querySelectorAll('*'))).forEach(function(e){if(!e.style)return;e.style.translate=e.style.scale=e.style.rotate=e.style.transformOrigin='';if(!e.getAttribute('style'))e.removeAttribute('style');});
     return node;
@@ -469,7 +470,8 @@
   // The page always saves first: if storage is full, the saved steps make way for it.
   function store(data){try{shelf.set(KEY,data);return true;}catch(e){try{shelf.drop(KEY+':steps');shelf.set(KEY,data);return true;}catch(e2){return false;}}}
   function save(){
-    var ok=false;try{var c=cleanCopy(root.cloneNode(true));ok=store(JSON.stringify({v:1,fp:fingerprint,html:c.innerHTML,layers:layers,reasons:reasons,nextId:nextId,origin:origin,names:originNames,copyOf:copyOf,edited:edited,texts0:originTexts,inserted:inserted,imaged:imaged,linked:linked}));}catch(e){}
+    var ok=false,pics={};try{var c=cleanCopy(root.cloneNode(true));eachPicture(c,function(k){pics[k]=1;});ok=store(JSON.stringify({v:1,fp:fingerprint,html:c.innerHTML,layers:layers,reasons:reasons,nextId:nextId,origin:origin,names:originNames,copyOf:copyOf,edited:edited,texts0:originTexts,inserted:inserted,imaged:imaged,linked:linked}));}catch(e){}
+    onPage=ok?pics:{};
     if(shelf.where==='browser')window.dispatchEvent(new CustomEvent('clay-save',{detail:{ok:ok,where:'browser'}}));
     clearTimeout(saveSteps.t);saveSteps.t=setTimeout(saveSteps,300);
   }
@@ -477,12 +479,14 @@
   (function(){
     try{var s=JSON.parse(shelf.get(KEY)||'null');if(!s||s.v!==1||s.fp!==fingerprint)return;
       root.innerHTML=s.html;nextId=s.nextId;layers=s.layers;reasons=s.reasons||{};origin=s.origin;originNames=s.names||{};copyOf=s.copyOf||{};edited=s.edited||{};originTexts=s.texts0||{};inserted=s.inserted||{};imaged=s.imaged||{};linked=s.linked||{};restored=true;
+      eachPicture(root,function(k,v){pool[k]=v;});
       var h=JSON.parse(shelf.get(KEY+':steps')||'null');if(h&&h.fp===fingerprint){Object.assign(pool,h.pool||{});undo=h.undo||[];redo=h.redo||[];}}catch(e){}
   })();
   function resetPage(){try{shelf.drop(KEY);shelf.drop(KEY+':steps');}catch(e){}shelf.flush(function(){location.reload();});}
-  // The steps go under their own key, fewer of them until they fit, so the page itself always saves.
+  // The steps go under their own key, fewer of them until they fit, so the page itself always saves. A picture on the
+  // saved page isn't kept a second time with them: it comes back from the page, so photos don't crowd out the history.
   function saveSteps(){clearTimeout(saveSteps.t);saveSteps.t=0;try{for(var n=40;;n=Math.floor(n/2)){var s=steps(n);if(n&&s.length>1500000)continue;try{shelf.set(KEY+':steps',s);return;}catch(e){if(!n){shelf.drop(KEY+':steps');return;}}}}catch(e){}}
-  function steps(n){var used={},keep=function(s){(s.html.match(/clay-pool:[0-9a-z]+-\d+/g)||[]).forEach(function(m){used[m.slice(10)]=pool[m.slice(10)];});
+  function steps(n){var used={},keep=function(s){(s.html.match(/clay-pool:[0-9a-z]+-\d+/g)||[]).forEach(function(m){var k=m.slice(10);if(!onPage[k])used[k]=pool[k];});
       return {label:s.label,prevLabel:s.prevLabel,html:s.html,layers:s.layers,reasons:s.reasons,copyOf:s.copyOf,edited:s.edited,inserted:s.inserted,imaged:s.imaged,linked:s.linked};};
     var o={fp:fingerprint,undo:n?undo.slice(-n).map(keep):[],redo:n?redo.slice(-n).map(keep):[]};o.pool=used;return JSON.stringify(o);}
   addEventListener('pagehide',function(){if(saveSteps.t)saveSteps();shelf.leave();});
