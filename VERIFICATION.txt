@@ -761,3 +761,44 @@ Bring in your server, 2026-10-10 (Claude)
     hides a scripted paste's clipboard, and a real one would overwrite
     this computer's clipboard, so the paste event carries its words).
     Folders of compose files aren't read; drop the files.
+
+Undo history with photos, and a pictures store, 2026-12-07 (Claude)
+  studio.js: the saved steps no longer keep a picture that is on the saved
+    page (it comes back from the page on reload), so a page with about 1.5MB
+    of photos keeps its history. A picture that lives only in history
+    (deleted, or swapped for another) goes to a pictures store: IndexedDB
+    (clay-studio-pictures) in the browser, or, on a Clay server, up with the
+    steps that use it. Until the store has a picture, the steps carry it.
+  serve.py: pages/<name>/pictures/<key>.txt, written with the state PUT that
+    uses them and let go once no saved step does; GET /api/pages/<name>/
+    pictures; the page opens knowing which it has; Duplicate copies them.
+  Checked in the desktop app's browser pane (Chromium), server and browser
+    modes: 6 photos (2.1MB), 2 text edits and 5 photos deleted (1.8MB only
+    in history); after a reload all 7 steps came back, saved steps 6KB,
+    and undoing brought every photo back as itself. The old code saved 0
+    steps for the same page. Server checks 76-81 (81/81).
+  Not checked: an undo before the pictures arrive (it fills them in as they
+    do; locally they always arrived first), and Start over clearing
+    IndexedDB.
+
+Hover on phones: as it scrolls by, or on tap, 2026-12-07 (Claude)
+  studio.js: touch screens can't hover, so a hover look now comes as its
+    piece scrolls through the middle third of the screen: the piece is a
+    view timeline, the page carries a flag (--clay-near-<id>) while it's
+    there, and the look's style query reads it, easing in as on hover. In
+    Layout tools, Hover, "On phones" sets a piece to On tap instead: the
+    look shows while it is tapped (:focus-within), and it gets tabindex="0"
+    unless it is already a link or button. Browsers without scroll-driven
+    animations show what hover reveals, as before; a Tap piece's stays
+    hidden until tapped. A hover scatter keeps phones seeing its group
+    whole. Plain CSS in the export; the agent text says to add it as is.
+  Checked in the desktop app's browser pane (Chromium 156, emulated 375px
+    touch phone) on an exported page: the hermit crab's hidden Latin name
+    and 4px lift came only with the card in the middle of the screen (not
+    below it, near the top, or past it); the Tap card's stayed hidden there,
+    showed on a real tap with no focus ring, and hid again on a tap
+    elsewhere. At desktop size with a mouse: none of it runs, hover works.
+    The inspector row switches the mode; Undo takes it back, tabindex too.
+  Not checked: a real phone, Safari, Firefox. Style queries are needed
+    alongside scroll-driven animations; a browser with the second but not
+    the first would keep the look hidden.

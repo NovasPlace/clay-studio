@@ -86,6 +86,29 @@
   // the pieces travel. Only with a mouse, on a wide screen, for people who haven't asked for less motion; everyone else
   // sees the whole thing.
   var APART='(hover: hover) and (prefers-reduced-motion: no-preference)',REACH={content:'""',position:'absolute',inset:'var(--clay-reach)','z-index':'-1',background:'none',padding:'0'};
+  // Phones: a touch screen can't hover, so a hover look comes as its piece scrolls through the middle of the screen, or,
+  // for a piece set to Tap, while it's tapped (until something else is). As it scrolls by, the piece is a view timeline
+  // and the page carries a flag for it (--clay-near-<id>) while it's in the middle third, which the look's style query
+  // reads; the look eases in as it does on hover. Where scroll-driven animations don't work, what hover reveals simply
+  // shows, as it always has. A hover scatter keeps phones seeing its group whole.
+  var NEAR='cover 30% cover 70%',TAPPABLE='a[href],button,input,select,textarea,summary,[tabindex]';
+  function phoneMode(aid){var a=layers.base[aid]||{};return a['--clay-reach']?'':a['--clay-phone']==='tap'?'tap':'scroll';}
+  function nest(head,body){return head+' {\n'+body.split('\n').map(function(l){return l?'  '+l:l;}).join('\n')+'\n}';}
+  // looks: [{at, mode, near, sel, css, text}]; anchors: near name -> {sel, names: the view timelines it already has}
+  function phoneCSS(looks,anchors,rule,wrap){
+    var byL=function(list){return ORDER_BP.map(function(L){var mine=list.filter(function(m){return m.at===L;}).map(function(m){var r=rule(m.sel,m.css,m.text);return m.mode==='tap'?r:nest('@container style('+m.near+': 1)',r);});
+      return mine.length?wrap(L,mine.join('\n')):'';}).filter(Boolean).join('\n');};
+    var tap=looks.filter(function(m){return m.mode==='tap';}),by=looks.filter(function(m){return m.mode!=='tap';}),names=Object.keys(anchors),out=[];if(!looks.length)return '';
+    if(tap.length)out.push(byL(tap));
+    if(by.length)out.push(nest('@supports '+VIEW,names.map(function(n){return '@keyframes '+n.slice(2)+' { from, to { '+n+': 1 } }';}).concat([
+      rule('html',{'timeline-scope':names.join(', '),'animation-name':names.map(function(n){return n.slice(2);}).join(', '),'animation-timeline':names.join(', '),'animation-range':names.map(function(){return NEAR;}).join(', '),'animation-fill-mode':'none'},'The page carries a flag for a piece while it is in the middle of the screen.')],
+      names.map(function(n){return rule(anchors[n].sel,{'view-timeline-name':anchors[n].names.concat([n]).join(', ')},'It tells the page when it is in the middle of the screen.');}),[byL(by)]).join('\n')));
+    return nest('@media (hover: none)',out.join('\n'));}
+  function timelinesOf(aid){return String((layers.base[aid]||{})['view-timeline-name']||'').split(',').map(function(s){return s.trim();}).filter(function(s){return s&&s!=='none'&&s.indexOf('--clay-near-')!==0;});}
+  // A piece set to Tap can take focus, so a tap reaches it; one that already could is left as it is.
+  function taps(){var on={};Object.keys(layers.base).forEach(function(k){if(!split(k)[1]&&layers.base[k]['--clay-phone']==='tap')on[k]=1;});
+    Array.prototype.forEach.call(root.querySelectorAll('[data-clay-tap]'),function(e){if(!on[idOf(e)]){e.removeAttribute('tabindex');e.removeAttribute('data-clay-tap');}});
+    Object.keys(on).forEach(function(id){var e=byId(id);if(e&&e.isConnected&&!e.matches(TAPPABLE)){e.setAttribute('tabindex','0');e.setAttribute('data-clay-tap','');}});}
   // Goo: the things in a container melt together where they come close. Words and pictures are drawn crisp over the melt.
   var GOO='<filter id="clay-goo" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="12" result="soft"/><feColorMatrix in="soft" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9" result="goo"/><feComposite in="SourceGraphic" in2="goo" operator="over"/></filter>';
   function gooMarkup(){return '<svg id="clay-goo-defs" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">'+GOO+'</svg>';}
@@ -128,14 +151,14 @@
   var rootStyle=root.getAttribute('style')||'';
   root.style.containerType='inline-size';root.style.containerName='clay-page';
   // A take's stops and an arrival's throw are the piece's own records; only what is made from them is CSS.
-  var RECORDS={'--clay-take':1,'--clay-arrive':1};
+  var RECORDS={'--clay-take':1,'--clay-arrive':1,'--clay-phone':1};
   function decls(r,imp){return Object.keys(r).filter(function(k){return !RECORDS[k];}).map(function(k){return k+':'+r[k]+(imp?' !important':'');}).join(';');}
   var hush=false; // a drag preview re-renders often; the change count waits for the drop
   var dress='',anchor=null; // the state being styled ('', 'hover', 'focus' or 'active'), and the thing whose state it is
   // The key for a thing in the state being styled: inside the thing whose state it is, it's a look on that thing's state.
   function dkey(el){return keyOf(el,dress,dress&&anchor&&anchor!==el&&anchor.contains(el)?anchor:null);}
   function render(){
-    var out=[],ease={},touch=[],used={},takes={},moving={},flying=flyers(),also={base:[],tablet:[],mobile:[]};
+    var out=[],ease={},touch=[],phone=[],anchors={},used={},takes={},moving={},flying=flyers(),also={base:[],tablet:[],mobile:[]};
     ORDER_BP.forEach(function(L){
       var body=Object.keys(layers[L]).sort(function(a,b){return stateRank(a)-stateRank(b);}).map(function(k){
         var d=decls(layers[L][k],true),p=split(k),at='[data-cs="'+p[0]+'"]';if(!d)return '';
@@ -145,8 +168,11 @@
         Object.keys(layers[L][k]).forEach(function(prop){(ease[p[0]]=ease[p[0]]||{})[prop]=1;});
         // forced on while it is being styled, and the real thing once the studio is hidden
         var whose=p[2]?'[data-cs="'+p[2]+'"]':at,inner=p[2]?' '+at:'';
-        // touch screens can't hover, so what hover reveals simply shows there, in the shape hover gives it
-        var shown=touchLook(layers[L][k]);if(p[1]==='hover'&&L==='base'&&shown)touch.push(whose+inner+'{'+decls(shown,true)+'}');
+        // touch screens can't hover: the look comes as the piece scrolls by, or on a tap (see phoneCSS); where the scroll
+        // can't bring it, what hover reveals simply shows, in the shape hover gives it
+        var aid=p[2]||p[0],ph=p[1]==='hover'&&phoneMode(aid),shown=touchLook(layers[L][k]);if(p[1]==='hover'&&L==='base'&&shown&&ph!=='tap')touch.push(whose+inner+'{'+decls(shown,true)+'}');
+        if(ph){phone.push({at:L,mode:ph,near:'--clay-near-'+aid,sel:'html:not([data-clay-on]) '+whose+(ph==='tap'?':focus-within':'')+inner,css:layers[L][k]});
+          if(ph!=='tap')anchors['--clay-near-'+aid]={sel:'html:not([data-clay-on]) [data-cs="'+aid+'"]',names:timelinesOf(aid)};}
         var sel='html[data-clay-state~="'+p[1]+'"] '+whose+inner+',html:not([data-clay-on]) '+whose+STATES[p[1]].css+inner;
         also[L].forEach(function(x){if(x[1]===k&&!x[0])x[0]=sel;});
         return sel+'{'+d+'}';
@@ -155,7 +181,8 @@
     });
     // states ease in on the live page; in the studio they snap, so what the inspector reads is never mid-way
     Object.keys(ease).forEach(function(id){var e=easing(ease[id],id);if(e)out.unshift('html:not([data-clay-on]) [data-cs="'+id+'"]{transition:'+e+' !important}');});
-    if(touch.length)out.push('@media (hover: none){\n'+touch.join('\n')+'\n}');
+    if(touch.length)out.push('@media (hover: none){\n@supports not '+VIEW+'{\n'+touch.join('\n')+'\n}\n}');
+    var ph=phoneCSS(phone,anchors,function(sel,css){return sel+'{'+decls(css,true)+'}';},function(L,body){return L==='base'?body:'@container clay-page (max-width: '+BPS[L].max+'px){\n'+body+'\n}';});if(ph)out.push(ph);taps();
     // a moving piece takes its motion everywhere, at every size, except while it is being held or measured
     var ins={};Object.keys(flying).forEach(function(k){ins[flying[k].name]=flying[k].frames;ins[flying[k].open]=flying[k].openFrames;});
     var lib=motionCSS(used,takes,ins);if(lib){out.unshift(lib);Object.keys(Object.assign({},moving,flying)).forEach(function(id){out.push('html:not([data-clay-drag]) [data-cs="'+id+'"]{'+decls(flying[id]?MOVED_IN:MOVED,true)+'}');});}
@@ -220,7 +247,7 @@
   }
   // A state as CSS: the thing's own selector with the state on the end, or its container's state and then the thing,
   // named the shortest way that finds only it inside that container.
-  function stateSel(el,st,a,bare){var s=bare?'':STATES[st].css;
+  function stateSel(el,st,a,bare,pseudo){var s=pseudo!=null?pseudo:bare?'':STATES[st].css;
     if(!a||a===el)return selectorOf(el)+s;
     var t=el.tagName.toLowerCase(),c=[];for(var i=0;i<el.classList.length;i++)c.push('.'+CSS.escape(el.classList[i]),t+'.'+CSS.escape(el.classList[i]));c.push(t);
     for(var j=0;j<c.length;j++){var m=a.querySelectorAll(c[j]);if(m.length===1&&m[0]===el)return selectorOf(a)+s+' '+c[j];}
@@ -742,6 +769,10 @@
     [''].concat(ORDER_ST).forEach(function(s){var has=s&&ORDER_BP.some(function(L){return Object.keys(layers[L]).some(function(k){var q2=split(k);return q2[1]===s&&(q2[0]===eid&&!q2[2]||q2[2]===eid);});}),b=mk('button','btn',(s?STATES[s].label:'Normal')+(has?' •':''));
       b.title=s?'Style how it looks '+STATES[s].when:'Style how it looks the rest of the time';b.setAttribute('aria-pressed',String(dress===s));b.addEventListener('click',function(){setDress(s);});ss.appendChild(b);});
     var write=function(props,why){setOwn(el,props);because(el,why||'You set '+Object.keys(props).join(', ')+' on '+nameOf(el)+' in the inspector.');};
+    // touch screens can't hover: the hover look comes as the piece scrolls through the middle of the screen, or on a tap
+    var owner=whose||el,own=layers.base[idOf(owner)]||{};
+    if(dress==='hover'&&!own['--clay-reach'])segs('On phones',[{t:'As it scrolls by',v:'',on:own['--clay-phone']!=='tap'},{t:'On tap',v:'tap',on:own['--clay-phone']==='tap'}],function(v){
+      setRule(owner,{'--clay-phone':v||null},'base');lastWhy=v?'Phones show '+nameOf(owner)+'’s hover look while it’s tapped.':'Phones show '+nameOf(owner)+'’s hover look as it scrolls through the middle of the screen.';say(lastWhy);});
     function num(label,val,unit,apply,step,min){
       var r=mk('div','irow'),l=mk('label','ilbl scrub',label),i=mk('input');i.type='number';i.value=round(val);i.step=step||1;if(min!==undefined)i.min=min;
       r.appendChild(l);r.appendChild(i);if(unit)r.appendChild(mk('span','unit',unit));p.appendChild(r);
@@ -1741,7 +1772,10 @@
         if(st){var aid=split(id)[2],a=aid?byId(aid):null;if(aid&&(!a||!a.isConnected))return;
           if(flying[eid]&&'animation' in r)also.push({bp:'arrive',at:L,sel:stateSel(el,st,a),css:arriving(r,flying[eid]),text:'Its motion in this state keeps its arrival.'});
           Object.keys(r).forEach(function(k){(ease[eid]=ease[eid]||{})[k]=1;});out.push({bp:L,sel:stateSel(el,st,a),css:r,text:reasons[L+':'+id]||''});
-          if(st==='hover'&&L==='base'&&touchLook(r))out.push({bp:'touch',sel:stateSel(el,st,a,true),css:touchLook(r),text:'opacity' in r?'On touch screens, which cannot hover, it simply shows.':'On touch screens, which cannot hover, it keeps its hover shape.'});return;}
+          var ph=st==='hover'&&phoneMode(aid||eid);
+          if(st==='hover'&&L==='base'&&touchLook(r)&&ph!=='tap')out.push({bp:'touch',sel:stateSel(el,st,a,true),css:touchLook(r),text:'opacity' in r?'On touch screens that can’t follow the scroll, it simply shows.':'On touch screens that can’t follow the scroll, it keeps its hover shape.'});
+          if(ph)out.push({bp:'phone',at:L,mode:ph,anchor:aid||eid,near:'--clay-near-'+(aid||eid),sel:stateSel(el,st,a,true,ph==='tap'?':focus-within':''),css:r,
+            text:ph==='tap'?'On touch screens, it looks this way while tapped.':'On touch screens, it looks this way while it is in the middle of the screen.'});return;}
         if(pid&&rules[pid]&&rules[pid].display){var sibs=kids(p),same=sibs.every(function(s){var sr=rules[s.getAttribute('data-cs')];return sr&&JSON.stringify(sr)===JSON.stringify(r);});
           if(same&&sibs.length>1){sibs.forEach(function(s){done[s.getAttribute('data-cs')]=true;});out.push({bp:L,sel:selectorOf(p)+' > *',css:r,text:'Its children let the layout do the spacing.'});return;}}
         done[id]=true;out.push({bp:L,sel:selectorOf(el),css:r,text:reasons[L+':'+id]||''});
@@ -1764,7 +1798,7 @@
   }
   // New things are handed over as clean HTML: no studio ids or styles, and a stand-in name for placeholder images.
   // The copy is made in an inert document, so the stand-in is never fetched.
-  function htmlOf(c){var d=doc.implementation.createHTMLDocument('').importNode(c,true);[d].concat(Array.prototype.slice.call(d.querySelectorAll('*'))).forEach(function(n){['data-cs','style','contenteditable'].forEach(function(a){n.removeAttribute(a);});
+  function htmlOf(c){var d=doc.implementation.createHTMLDocument('').importNode(c,true);[d].concat(Array.prototype.slice.call(d.querySelectorAll('*'))).forEach(function(n){['data-cs','data-clay-tap','style','contenteditable'].forEach(function(a){n.removeAttribute(a);});
     if(n.tagName==='IMG'&&/^data:/.test(n.getAttribute('src')||''))n.setAttribute('src','your-image.jpg');});return d.outerHTML;}
   // A reason can quote a piece's own words, so it may close neither its comment nor the <style> it is written into.
   function block(c,ind,imp){return (c.text?ind+'/* '+String(c.text).replace(/\*\//g,'* /').replace(/</g,'‹')+' */\n':'')+ind+c.sel+' {\n'+Object.keys(c.css).filter(function(k){return !RECORDS[k];}).map(function(k){return ind+'  '+k+': '+c.css[k]+(imp?' !important':'')+';';}).join('\n')+'\n'+ind+'}';}
@@ -1773,23 +1807,27 @@
     return [motionOf(list)].concat(ORDER_BP.map(function(L){
       var mine=list.filter(function(c){return c.css&&c.bp===L;});if(!mine.length)return '';
       return L==='base'?mine.map(function(c){return block(c,'',imp);}).join('\n\n'):'@media (max-width: '+BPS[L].max+'px) {\n'+mine.map(function(c){return block(c,'  ',imp);}).join('\n\n')+'\n}';
-    }),[touch.length?'@media (hover: none) {\n'+touch.map(function(c){return block(c,'  ',imp);}).join('\n\n')+'\n}':'',
+    }),[touch.length?'@media (hover: none) {\n  @supports not '+VIEW+' {\n'+touch.map(function(c){return block(c,'    ',imp);}).join('\n\n')+'\n  }\n}':'',phoneText(list,imp),
       apart.length?'@media '+APART+' and (min-width: '+(BPS.mobile.max+1)+'px) {\n'+apart.map(function(c){return block(c,'  ',imp);}).join('\n\n')+'\n}':'',
       arrive.length?'@media '+SCROLLS+' {\n  @supports '+VIEW+' {\n'+ORDER_BP.map(function(L){var mine=arrive.filter(function(c){return (c.at||'base')===L;});if(!mine.length)return '';
         return L==='base'?mine.map(function(c){return block(c,'    ',imp);}).join('\n\n'):'    @media (max-width: '+BPS[L].max+'px) {\n'+mine.map(function(c){return block(c,'      ',imp);}).join('\n\n')+'\n    }';}).filter(Boolean).join('\n\n')+'\n  }\n}':'']).filter(Boolean).join('\n\n');
   }
-  function agentText(list){var lib=motionOf(list);
+  function phoneText(list,imp){var looks=list.filter(function(c){return c.css&&c.bp==='phone';}),anchors={};
+    looks.forEach(function(c){var a=byId(c.anchor);if(c.mode!=='tap'&&a)anchors[c.near]={sel:selectorOf(a),names:timelinesOf(c.anchor)};});
+    return phoneCSS(looks,anchors,function(sel,css,text){return block({sel:sel,css:css,text:text},'',imp);},function(L,body){return L==='base'?body:nest('@media (max-width: '+BPS[L].max+'px)',body);});}
+  function agentText(list){var lib=motionOf(list),phones=phoneText(list);list=list.filter(function(c){return c.bp!=='phone';});
     return '# Layout changes from Clay Studio\nPage: '+location.href+'\nApply these to the source files so the page matches what was arranged by hand. They are ordinary HTML structure and CSS. Free compositions use absolute positions on desktop and a readable stack on phones. Preserve intentional placement, text and links. Rules marked with a screen size go inside that @media query.\n\n'+
-      list.map(function(c,i){var where=c.bp==='touch'?' (only on touch screens: @media (hover: none))':c.bp==='arrive'?' (only where scroll-driven animations work, without reduced motion: @media '+SCROLLS+' { @supports '+VIEW+' { … } }'+(c.at&&c.at!=='base'?', and only at '+BPS[c.at].max+'px and below':'')+')':c.bp==='apart'?' (only with a mouse, at '+(BPS.mobile.max+1)+'px and wider, without reduced motion: @media '+APART+' and (min-width: '+(BPS.mobile.max+1)+'px))':c.bp&&c.bp!=='base'?' (only at '+BPS[c.bp].max+'px and below: @media (max-width: '+BPS[c.bp].max+'px))':'';
+      list.map(function(c,i){var where=c.bp==='touch'?' (only on touch screens without scroll-driven animations: @media (hover: none) { @supports not '+VIEW+' { … } })':c.bp==='arrive'?' (only where scroll-driven animations work, without reduced motion: @media '+SCROLLS+' { @supports '+VIEW+' { … } }'+(c.at&&c.at!=='base'?', and only at '+BPS[c.at].max+'px and below':'')+')':c.bp==='apart'?' (only with a mouse, at '+(BPS.mobile.max+1)+'px and wider, without reduced motion: @media '+APART+' and (min-width: '+(BPS.mobile.max+1)+'px))':c.bp&&c.bp!=='base'?' (only at '+BPS[c.bp].max+'px and below: @media (max-width: '+BPS[c.bp].max+'px))':'';
         return (i+1)+'. '+(c.sel?'`'+c.sel+'`'+where+': ':'')+(c.text||'Style change.')+(c.css?'\n   ```css\n'+block(c,'   ')+'\n   ```':'');}).join('\n')+
-      (lib?'\n\nThe motion in these rules moves registered properties through keyframes. Add this as it is:\n```css\n'+lib+'\n```':'');
+      (lib?'\n\nThe motion in these rules moves registered properties through keyframes. Add this as it is:\n```css\n'+lib+'\n```':'')+
+      (phones?'\n\nTouch screens can’t hover, so these hover looks come as a piece scrolls through the middle of the screen, or while it is tapped. Add this as it is'+(/:focus-within/.test(phones)?', and give each piece tapped this way tabindex="0" unless it is already a link or button':'')+':\n```css\n'+phones+'\n```':'');
   }
   // A standalone copy of the page with the layout baked in: the studio, its ids and its preview styling left out.
   function exportDocument(){
     var list=changeList(),d=html.cloneNode(true);
     d.querySelectorAll('clay-studio,#clay-studio-css,script[src*="studio"],[data-clay-ui],[data-clay-runtime],#codex-browser-sidebar-comments-root').forEach(function(n){n.remove();});
     d.removeAttribute('data-sculpting');d.querySelectorAll('[data-sculpt-selected],[data-sculpt-locked]').forEach(function(n){n.removeAttribute('data-sculpt-selected');n.removeAttribute('data-sculpt-locked');});
-    cleanCopy(d);d.querySelectorAll('[data-cs]').forEach(function(n){n.removeAttribute('data-cs');});d.removeAttribute('data-clay-on');d.removeAttribute('data-clay-state');d.removeAttribute('data-clay-drag');
+    cleanCopy(d);d.querySelectorAll('[data-cs]').forEach(function(n){n.removeAttribute('data-cs');});d.querySelectorAll('[data-clay-tap]').forEach(function(n){n.removeAttribute('data-clay-tap');});d.removeAttribute('data-clay-on');d.removeAttribute('data-clay-state');d.removeAttribute('data-clay-drag');
     var r=d.querySelector('[data-studio-root]');if(r){if(rootStyle)r.setAttribute('style',rootStyle);else r.removeAttribute('style');}
     // a link to another page of the site points at that page's exported file: ../about/ becomes about.html
     d.querySelectorAll('a[href^="../"]').forEach(function(a){var m=/^\.\.\/([a-z0-9][a-z0-9-]{0,47})\/(#.*)?$/.exec(a.getAttribute('href'));if(m)a.setAttribute('href',m[1]+'.html'+(m[2]||''));});
