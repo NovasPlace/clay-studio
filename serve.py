@@ -44,6 +44,8 @@ RUNTIME = {'studio.js', 'sculpt-core.js', 'relations.js', 'sculpt.js', 'sculpt-u
 STARTERS = {'blank': ROOT / 'starters' / 'blank.html', 'links': ROOT / 'starters' / 'links.html', 'sample': ROOT / 'index.html'}
 TITLE = re.compile(r'<title>.*?</title>', re.I | re.S)
 PAGE_LINK = re.compile(r'href="([a-z0-9][a-z0-9-]{0,47})\.html(?:#[^"]*)?"')
+PICTURE = re.compile(r'^[0-9a-z]{1,8}-\d{1,9}$')
+POOLED = re.compile(r'clay-pool:([0-9a-z]{1,8}-\d{1,9})')
 LOCK = threading.Lock()
 
 
@@ -87,6 +89,13 @@ def read_json(path, default=None):
         return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return default
+
+
+# Pictures that live only in a page's undo history (deleted, or swapped for another), one file each, named by the
+# key its steps use for it; the page itself keeps its own pictures inline.
+def pictures_in(folder):
+    shelf = folder / 'pictures'
+    return sorted(p.stem for p in shelf.glob('*.txt') if PICTURE.match(p.stem)) if shelf.is_dir() else []
 
 
 def clean_title(value):
@@ -426,7 +435,7 @@ class Handler(SimpleHTTPRequestHandler):
     # A page opens with its saved work inside it, so the editor restores it at once, the same way it does from the browser.
     def open_page(self, folder):
         meta, state = read_json(folder / 'meta.json', {}), read_json(folder / 'state.json', {})
-        saved = {'api': f'/api/pages/{folder.name}/state', 'pages': '/', 'title': meta.get('title'), 'rev': state.get('rev', 0), 'page': state.get('page'), 'steps': state.get('steps')}
+        saved = {'api': f'/api/pages/{folder.name}/state', 'pages': '/', 'title': meta.get('title'), 'rev': state.get('rev', 0), 'page': state.get('page'), 'steps': state.get('steps'), 'pictures': pictures_in(folder)}
         tag = '<script type="application/json" id="clay-saved" data-clay-runtime>' + json.dumps(saved).replace('<', '\\u003c') + '</script>'
         html = (folder / 'page.html').read_text(encoding='utf-8')
         at = html.lower().find('</head>')
@@ -448,6 +457,14 @@ class Handler(SimpleHTTPRequestHandler):
         m = re.match(r'^/api/pages/([^/]+)/agent$', path)
         if m:
             return self.inbox(m.group(1))
+        m = re.match(r'^/api/pages/([^/]+)/pictures$', path)
+        if m:
+            folder = self.page_dir(m.group(1))
+            if not folder:
+                return self.send_error(404, 'No page by that name')
+            with LOCK:
+                got = {k: (folder / 'pictures' / f'{k}.txt').read_text(encoding='utf-8') for k in pictures_in(folder)}
+            return self.send_json(200, got)
         if path == '/api/host':
             return self.host()
         if path == '/api/agent/pages':
@@ -542,11 +559,24 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if not isinstance(value.get('rev'), int) or any(k in value and value[k] is not None and not isinstance(value[k], str) for k in ('page', 'steps')):
             return self.send_error(400, 'Expected rev, and page and steps as text')
+        pictures = value.get('pictures') or {}
+        if not isinstance(pictures, dict) or any(not PICTURE.match(k) or not isinstance(v, str) or not v.startswith('data:') for k, v in pictures.items()):
+            return self.send_error(400, 'Expected pictures as data: URLs by key')
         # whoever saved last from an older copy is told, instead of overwriting newer work from another device
         with LOCK:
             state = read_json(folder / 'state.json', {})
             if value['rev'] != state.get('rev', 0):
                 return self.send_json(409, {'rev': state.get('rev', 0)})
+            # history's pictures arrive with the steps that use them, and leave once no saved step does
+            if pictures:
+                (folder / 'pictures').mkdir(exist_ok=True)
+                for k, v in pictures.items():
+                    write(folder / 'pictures' / f'{k}.txt', v)
+            if 'steps' in value:
+                used = set(POOLED.findall(value['steps'] or ''))
+                for k in pictures_in(folder):
+                    if k not in used:
+                        (folder / 'pictures' / f'{k}.txt').unlink(missing_ok=True)
             for k in ('page', 'steps'):
                 if k in value:
                     state[k] = value[k]
@@ -742,6 +772,8 @@ class Handler(SimpleHTTPRequestHandler):
             write(folder / 'page.html', retitle(html, title))
             if state:
                 write(folder / 'state.json', json.dumps(state))
+                if (source / 'pictures').is_dir():
+                    shutil.copytree(source / 'pictures', folder / 'pictures')
             write(folder / 'meta.json', json.dumps({'title': title, 'created': now(), 'updated': now()}))
         return {'name': name, 'title': title, 'url': f'/p/{name}/'}
 

@@ -459,5 +459,25 @@ check('75 Nothing in the data folder is served as a file (pages, the agent key),
 s.stop()
 shutil.rmtree(inside)
 
+# Pictures that live only in a page's undo history are kept beside its steps, for as long as a saved step uses them
+s = Server()
+call('POST', '/api/pages', {'title': 'Photos', 'from': 'blank'})
+A, B = 'data:image/png;base64,' + 'A' * 5000, 'data:image/png;base64,' + 'B' * 300
+st, r = call('PUT', '/api/pages/photos/state', {'rev': 0, 'page': 'P', 'steps': '{"undo":[{"html":"<img src=\\"clay-pool:aa-5022\\"><img src=\\"clay-pool:bb-322\\">"}]}', 'pictures': {'aa-5022': A, 'bb-322': B}})
+got = saved('photos')[2]
+check('76 History\'s pictures save with the steps; the page reopens knowing which it has, and hands them over', st == 200 and got['pictures'] == ['aa-5022', 'bb-322']
+      and call('GET', '/api/pages/photos/pictures') == (200, {'aa-5022': A, 'bb-322': B}), (st, got.get('pictures')))
+call('PUT', '/api/pages/photos/state', {'rev': 1, 'page': 'P2'})
+check('77 Saving just the page keeps them', saved('photos')[2]['pictures'] == ['aa-5022', 'bb-322'])
+call('PUT', '/api/pages/photos/state', {'rev': 2, 'steps': '{"undo":[{"html":"<img src=\\"clay-pool:bb-322\\">"}]}'})
+check('78 One no saved step uses any more is let go', saved('photos')[2]['pictures'] == ['bb-322'] and not (Path(s.data) / 'pages' / 'photos' / 'pictures' / 'aa-5022.txt').exists())
+st, r = call('POST', '/api/pages', {'from': 'copy:photos'})
+check('79 Duplicate takes them along', st == 201 and call('GET', f"/api/pages/{r['name']}/pictures") == (200, {'bb-322': B}), r)
+check('80 Odd picture names, and pictures that aren\'t data: URLs, are refused', call('PUT', '/api/pages/photos/state', {'rev': 3, 'pictures': {'../x': A}})[0] == 400
+      and call('PUT', '/api/pages/photos/state', {'rev': 3, 'pictures': {'cc-1': 'http://example.com/x.png'}})[0] == 400 and call('PUT', '/api/pages/photos/state', {'rev': 3, 'pictures': ['x']})[0] == 400)
+call('PUT', '/api/pages/photos/state', {'rev': 3, 'steps': None})
+check('81 Starting the page over lets them all go', saved('photos')[2]['pictures'] == [] and call('GET', '/api/pages/photos/pictures') == (200, {}))
+s.stop()
+
 print(f'{sum(results)}/{len(results)} server checks passed')
 sys.exit(0 if all(results) else 1)

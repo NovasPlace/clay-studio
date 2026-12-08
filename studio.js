@@ -432,23 +432,42 @@
   function forward(){if(!redo.length)return;if(playing)togglePlay(false,true);var s=redo.pop(),now=snapshot();now.label=s.prevLabel;undo.push(now);restore(s);hidePill();select(null);buttons();save();}
 
   // Autosave: the page as you left it comes back after a reload, as long as the page itself hasn't changed underneath.
-  var KEY='clay-studio:'+location.pathname,onPage={};
+  var KEY='clay-studio:'+location.pathname,onPage={},stored={},keeping={};
   function cleanCopy(node){
     [node].concat(Array.prototype.slice.call(node.querySelectorAll('*'))).forEach(function(e){if(!e.style)return;e.style.translate=e.style.scale=e.style.rotate=e.style.transformOrigin='';if(!e.getAttribute('style'))e.removeAttribute('style');});
     return node;
   }
+  // History's own pictures in this browser: IndexedDB, which has room where localStorage hasn't, one entry per page and
+  // picture. Without it (some private windows), the saved steps go on carrying their pictures themselves.
+  var album=(function(){
+    var db=null,queue=[];
+    function use(fn){if(db!==null)return fn(db);queue.push(fn);if(queue.length>1)return;
+      var ready=function(d){db=d;var q=queue;queue=[];q.forEach(function(f){f(d);});};
+      try{var r=indexedDB.open('clay-studio-pictures',1);r.onupgradeneeded=function(){r.result.createObjectStore('p');};r.onsuccess=function(){ready(r.result);};r.onerror=function(){ready(false);};}catch(e){ready(false);}}
+    function txn(d,mode,fn,end){var over=false,fin=function(ok){if(!over){over=true;end(ok);}};
+      try{var t=d.transaction('p',mode);fn(t.objectStore('p'));t.oncomplete=function(){fin(true);};t.onerror=t.onabort=function(){fin(false);};}catch(e){fin(false);}}
+    function at(k){return KEY+'\n'+k;}
+    return {
+      keep:function(p,done){use(function(d){if(!d)return done(false);txn(d,'readwrite',function(s){Object.keys(p).forEach(function(k){s.put(p[k],at(k));});},done);});},
+      load:function(keys,done){var out={};use(function(d){if(!d)return done(out);txn(d,'readonly',function(s){keys.forEach(function(k){var r=s.get(at(k));r.onsuccess=function(){if(typeof r.result==='string')out[k]=r.result;};});},function(){done(out);});});},
+      prune:function(keep){use(function(d){if(d)txn(d,'readwrite',function(s){var r=s.getAllKeys(IDBKeyRange.bound(at(''),at('￿')));r.onsuccess=function(){r.result.forEach(function(id){if(!keep[id.slice(KEY.length+1)])s.delete(id);});};},function(){});});}
+    };
+  })();
   // Where the work is kept. A page opened from a Clay server's page list arrives with its saved work inside it, so
   // restoring stays immediate, and changes go back to the server a moment after they're made; if another device saved
   // first, saving stops and says so rather than overwrite it. Any other page keeps its work in this browser.
   var shelf=(function(){
     var tag=doc.getElementById('clay-saved'),got=null;try{got=tag&&JSON.parse(tag.textContent);}catch(e){}
-    if(!got||!got.api)return {where:'browser',get:function(k){return localStorage.getItem(k);},set:function(k,v){localStorage.setItem(k,v);},drop:function(k){localStorage.removeItem(k);},flush:function(done){if(done)done();},leave:function(){}};
-    var held={},dirty={},field={},rev=got.rev||0,timer=0,busy=false,state='saved',wait=2000,waiting=[];
+    if(!got||!got.api)return {where:'browser',get:function(k){return localStorage.getItem(k);},set:function(k,v){localStorage.setItem(k,v);},drop:function(k){localStorage.removeItem(k);},flush:function(done){if(done)done();},leave:function(){},
+      keep:album.keep,load:album.load,prune:album.prune,stored:[]};
+    // history's pictures go up with the next save, alongside the steps that use them; the server lets go of each once
+    // no saved step does
+    var held={},dirty={},field={},rev=got.rev||0,timer=0,busy=false,state='saved',wait=2000,waiting=[],out={};
     held[KEY]=got.page||null;held[KEY+':steps']=got.steps||null;field[KEY]='page';field[KEY+':steps']='steps';
     function tell(s){state=s;window.dispatchEvent(new CustomEvent('clay-save',{detail:{ok:s!=='stale'&&s!=='offline',where:'server',state:s}}));}
     function later(ms){clearTimeout(timer);timer=setTimeout(send,ms);}
     function settle(){var w=waiting;waiting=[];w.forEach(function(f){f();});}
-    function body(){var b={rev:rev};Object.keys(dirty).forEach(function(k){b[field[k]]=held[k];});dirty={};return b;}
+    function body(){var b={rev:rev};Object.keys(dirty).forEach(function(k){b[field[k]]=held[k];});dirty={};if(Object.keys(out).length){b.pictures=out;out={};}return b;}
     function send(){
       clearTimeout(timer);timer=0;if(busy)return;
       if(state==='stale'||!Object.keys(dirty).length){settle();return;}
@@ -458,12 +477,14 @@
       }).then(function(o){busy=false;
         if(o==='stale'){tell('stale');settle();return;}
         rev=o.rev;wait=2000;if(Object.keys(dirty).length)send();else{tell('saved');settle();}
-      },function(){busy=false;Object.keys(field).forEach(function(k){if(field[k] in b)dirty[k]=1;});tell('offline');later(wait);wait=Math.min(wait*2,30000);});
+      },function(){busy=false;Object.keys(field).forEach(function(k){if(field[k] in b)dirty[k]=1;});if(b.pictures)out=Object.assign(b.pictures,out);tell('offline');later(wait);wait=Math.min(wait*2,30000);});
     }
     addEventListener('beforeunload',function(e){if(state!=='stale'&&(busy||Object.keys(dirty).length)){send();e.preventDefault();e.returnValue='';}});
     return {where:'server',pages:got.pages||'/',
       get:function(k){return held[k];},set:function(k,v){held[k]=v;dirty[k]=1;later(600);},drop:function(k){held[k]=null;dirty[k]=1;later(600);},
       flush:function(done){if(done)waiting.push(done);send();},
+      keep:function(p,done){Object.assign(out,p);done(true);},prune:function(){},stored:got.pictures||[],
+      load:function(keys,done){fetch(got.api.replace(/\/state$/,'/pictures')).then(function(r){return r.ok?r.json():{};}).then(function(o){done(o||{});},function(){done({});});},
       // leaving the page: what fits in a keepalive request goes now, so a quick close doesn't lose the last change
       leave:function(){if(busy||state==='stale'||!Object.keys(dirty).length)return;var b=JSON.stringify(body());try{fetch(got.api,{method:'PUT',headers:{'Content-Type':'application/json'},body:b,keepalive:b.length<60000});}catch(e){}}};
   })();
@@ -482,13 +503,32 @@
       eachPicture(root,function(k,v){pool[k]=v;});
       var h=JSON.parse(shelf.get(KEY+':steps')||'null');if(h&&h.fp===fingerprint){Object.assign(pool,h.pool||{});undo=h.undo||[];redo=h.redo||[];}}catch(e){}
   })();
-  function resetPage(){try{shelf.drop(KEY);shelf.drop(KEY+':steps');}catch(e){}shelf.flush(function(){location.reload();});}
-  // The steps go under their own key, fewer of them until they fit, so the page itself always saves. A picture on the
-  // saved page isn't kept a second time with them: it comes back from the page, so photos don't crowd out the history.
-  function saveSteps(){clearTimeout(saveSteps.t);saveSteps.t=0;try{for(var n=40;;n=Math.floor(n/2)){var s=steps(n);if(n&&s.length>1500000)continue;try{shelf.set(KEY+':steps',s);return;}catch(e){if(!n){shelf.drop(KEY+':steps');return;}}}}catch(e){}}
-  function steps(n){var used={},keep=function(s){(s.html.match(/clay-pool:[0-9a-z]+-\d+/g)||[]).forEach(function(m){var k=m.slice(10);if(!onPage[k])used[k]=pool[k];});
+  // The pictures the steps leave to the pictures store come back from it; a step undone before they're here gets its
+  // pictures as they arrive.
+  (function(){var want=[];shelf.stored.forEach(function(k){stored[k]=1;});
+    undo.concat(redo).forEach(function(s){refs(s.html,function(k){if(!pool[k]&&want.indexOf(k)<0)want.push(k);});});
+    if(want.length)shelf.load(want,function(got){Object.keys(got).forEach(function(k){pool[k]=got[k];stored[k]=1;});
+      Array.prototype.forEach.call(root.querySelectorAll('[src^="clay-pool:"],image[href^="clay-pool:"]'),function(n){var a=n.hasAttribute('src')?'src':'href',k=n.getAttribute(a).slice(10);if(got[k])n.setAttribute(a,got[k]);});});
+  })();
+  function resetPage(){try{shelf.drop(KEY);shelf.drop(KEY+':steps');shelf.prune({});}catch(e){}shelf.flush(function(){location.reload();});}
+  // The steps go under their own key, fewer of them until they fit, so the page itself always saves. Their pictures
+  // aren't kept inside them: one on the saved page comes back from the page, and one that lives only in history
+  // (deleted, or swapped for another) goes to the pictures store beside them, so photos never crowd the history out.
+  // Until the store has a picture, the steps carry it themselves.
+  function refs(h,fn){(h.match(/clay-pool:[0-9a-z]+-\d+/g)||[]).forEach(function(m){fn(m.slice(10));});}
+  function saveSteps(){clearTimeout(saveSteps.t);saveSteps.t=0;
+    var fresh={},any=false,now=true;
+    undo.slice(-40).concat(redo.slice(-40)).forEach(function(s){refs(s.html,function(k){if(!onPage[k]&&!stored[k]&&!keeping[k]&&pool[k]){fresh[k]=pool[k];keeping[k]=any=true;}});});
+    // a store that answers later has the full history written again once it has them
+    if(any)shelf.keep(fresh,function(ok){Object.keys(fresh).forEach(function(k){delete keeping[k];if(ok)stored[k]=1;});if(ok&&!now)writeSteps();});
+    now=false;writeSteps();}
+  // the store lets go of what no saved step uses, except what is still on its way in
+  function writeSteps(){try{for(var n=40;;n=Math.floor(n/2)){var o=steps(n);if(n&&o.text.length>1500000)continue;
+      try{shelf.set(KEY+':steps',o.text);}catch(e){if(n)continue;o.refs={};shelf.drop(KEY+':steps');}
+      Object.keys(stored).forEach(function(k){if(!o.refs[k])delete stored[k];});shelf.prune(Object.assign({},keeping,o.refs));return;}}catch(e){}}
+  function steps(n){var pics={},all={},keep=function(s){refs(s.html,function(k){all[k]=1;if(!onPage[k]&&!stored[k]&&pool[k])pics[k]=pool[k];});
       return {label:s.label,prevLabel:s.prevLabel,html:s.html,layers:s.layers,reasons:s.reasons,copyOf:s.copyOf,edited:s.edited,inserted:s.inserted,imaged:s.imaged,linked:s.linked};};
-    var o={fp:fingerprint,undo:n?undo.slice(-n).map(keep):[],redo:n?redo.slice(-n).map(keep):[]};o.pool=used;return JSON.stringify(o);}
+    var o={fp:fingerprint,undo:n?undo.slice(-n).map(keep):[],redo:n?redo.slice(-n).map(keep):[]};o.pool=pics;return {text:JSON.stringify(o),refs:all};}
   addEventListener('pagehide',function(){if(saveSteps.t)saveSteps();shelf.leave();});
 
   // ---- The studio's own UI: one shadow root on <html>. ----
